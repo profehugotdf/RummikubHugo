@@ -15,6 +15,10 @@
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
   :root { color-scheme: light only; }
+  html, body, button, .ficha, #mesa, #atril { touch-action: manipulation; }
+  .ficha { touch-action: none; }
+  #barraReintento { background:#8a5a00; color:#fff; padding:8px; border-radius:8px; margin:6px 0; font-size:14px; }
+  #barraReintento button { background:#ff9800; color:#000; font-weight:bold; margin:6px 0 0; }
   body { font-family: sans-serif; margin:0; padding:6px; background:#1b3d1b; color:#eee; font-size:15px; }
   h2 { margin:4px 0; font-size:20px; }
   input[type=text], input[type=number] { width:100%; padding:10px; font-size:15px; border-radius:8px; border:none; margin:5px 0; box-sizing:border-box; }
@@ -114,6 +118,10 @@
   <h2>Rummikub</h2>
 
   <div id="aviso" class="oculto"></div>
+  <div id="barraReintento" class="oculto">
+    <div id="textoReintento"></div>
+    <button onclick="reintentarAhora()">🔄 Reintentar ahora</button>
+  </div>
   <div id="diag">diagnóstico: esperando...</div>
 
   <div id="elegirRol" class="paso">
@@ -294,7 +302,39 @@ let timeoutEsperaFicha = null;
 function log(t){ const l=$('log'); l.textContent += "\n"+t; l.scrollTop=l.scrollHeight; }
 function setLog(t){ $('log').textContent=t; }
 function mostrarAviso(t){ const a=$('aviso'); a.textContent=t; a.classList.remove('oculto'); }
-function ocultarAviso(){ $('aviso').classList.add('oculto'); }
+function ocultarAviso(){ $('aviso').classList.add('oculto'); ocultarReintento(); }
+
+// Prefijo propio para el ID interno de PeerJS (evita choques con otras apps en el servidor público).
+// El usuario sigue escribiendo solo el código corto RMK-XXXXX.
+const PREFIJO_SALA = "rummikubhugo-";
+function idPeer(c){ return PREFIJO_SALA + String(c||"").toUpperCase(); }
+
+// Barra "Reintentar ahora" con cuenta regresiva
+let timerReconexion = null, timerCuenta = null, proximoIntentoTS = 0, motivoReintento = "";
+function mostrarReintento(motivo, segundos){
+  motivoReintento = motivo || "";
+  proximoIntentoTS = segundos ? Date.now() + segundos*1000 : 0;
+  $('barraReintento').classList.remove('oculto');
+  const pintar = ()=>{
+    const resto = proximoIntentoTS ? Math.max(0, Math.ceil((proximoIntentoTS-Date.now())/1000)) : 0;
+    $('textoReintento').textContent = motivoReintento + (proximoIntentoTS ? " Próximo intento automático en "+resto+"s." : "");
+  };
+  pintar();
+  clearInterval(timerCuenta);
+  timerCuenta = setInterval(pintar, 500);
+}
+function ocultarReintento(){
+  clearInterval(timerCuenta); timerCuenta = null;
+  const b = $('barraReintento'); if(b) b.classList.add('oculto');
+}
+function reintentarAhora(){
+  if(modoConexion === "offline") return;
+  clearTimeout(timerReconexion); timerReconexion = null;
+  intentandoReconectar = false; conexionEnProgreso = false; reintentosFallidos = 0;
+  diag("👆 Reintento manual");
+  mostrarReintento("Conectando...", 0);
+  ejecutarReintento();
+}
 
 /* ══════════════════════════════════════════════════════════════
    [FIX-7] Sonido, vibración y festejo — todo sintetizado (sin
@@ -548,7 +588,7 @@ async function crearPeer(idDeseado, alAbrir){
 
   const iceServers = await obtenerICEServers(); // [FIX-5]
 
-  peer = new Peer(idDeseado || undefined, {
+  peer = new Peer(idDeseado ? idPeer(idDeseado) : undefined, {
     config: { iceServers },
     debug: 1
   });
@@ -576,6 +616,10 @@ async function crearPeer(idDeseado, alAbrir){
       guardar();
       crearPeer(miCodigo, alAbrir);
       return;
+    }
+    if(err.type==="peer-unavailable" && !esAnfitrion){
+      conexionEnProgreso = false;
+      mostrarReintento("No encuentro la sala "+codigoRival+". ¿El anfitrión tiene la app abierta y con conexión?", 0);
     }
     // Errores de red → reconexión
     if(["network","server-error","socket-error","socket-closed","peer-unavailable"].includes(err.type)){
@@ -623,7 +667,7 @@ function usarConexion(c){
 
   conn.on('open',()=>{
     diag("✅ CANAL ABIERTO — conectados.");
-    ocultarAviso();
+    ocultarAviso(); motivoReintento = "";
     ['elegirRol','flujoA','flujoB'].forEach(id=>$(id).classList.add('oculto'));
     $('diag').classList.add('oculto'); $('aviso').classList.add('oculto');
     $('zonaEstado').classList.remove('oculto'); $('zonaJuego').classList.remove('oculto');
@@ -712,18 +756,27 @@ function programarReconexion(){
   }
   if(intentandoReconectar || conexionEnProgreso) return;
   if(reintentosFallidos >= MAX_REINTENTOS){
-    mostrarAviso("Demasiados intentos ("+MAX_REINTENTOS+"). Recargá la página.");
+    mostrarReintento("Se agotaron los intentos automáticos ("+MAX_REINTENTOS+"). Tocá el botón para volver a probar.", 0);
     return;
   }
   intentandoReconectar = true;
   const delay = Math.min(RECONNECT_BASE_MS * Math.pow(1.6, reintentosFallidos), RECONNECT_MAX_MS);
   reintentosFallidos++;
   diag("🔄 Reintento #"+reintentosFallidos+" en "+(delay/1000).toFixed(1)+"s");
+  const motivo = motivoReintento.startsWith("No encuentro") ? motivoReintento : "Sin conexión con tu compañero.";
+  mostrarReintento(motivo, Math.round(delay/1000));
 
-  setTimeout(()=>{
+  clearTimeout(timerReconexion);
+  timerReconexion = setTimeout(()=>{
+    timerReconexion = null;
     intentandoReconectar = false;
     if(canalAbierto()) return; // se recuperó sola
+    ejecutarReintento();
+  }, delay);
+}
 
+function ejecutarReintento(){
+  {
     conexionEnProgreso = true;
 
     if(esAnfitrion){
@@ -741,17 +794,17 @@ function programarReconexion(){
       diag("Invitado: conectando a '"+codigoRival+"'");
       if(!peer || peer.destroyed){
         crearPeer(null, ()=>{
-          const c = peer.connect(codigoRival, {reliable:true});
+          const c = peer.connect(idPeer(codigoRival), {reliable:true});
           usarConexion(c);
           setTimeout(()=>{ conexionEnProgreso=false; }, 15000);
         });
       } else {
-        const c = peer.connect(codigoRival, {reliable:true});
+        const c = peer.connect(idPeer(codigoRival), {reliable:true});
         usarConexion(c);
         setTimeout(()=>{ conexionEnProgreso=false; }, 15000);
       }
     }
-  }, delay);
+  }
 }
 
 // [FIX-3] Watchdog: si no llega NADA en 15s, la conexión está zombie
@@ -847,12 +900,13 @@ function conectarB(){
   guardar();
   crearPeer(null, ()=>{
     diag("Conectando a "+codigoRival+"...");
-    const c=peer.connect(codigoRival,{reliable:true});
+    const c=peer.connect(idPeer(codigoRival),{reliable:true});
     usarConexion(c);
     setTimeout(()=>{
       if(!canalAbierto()){
         diag("⚠️ No abrió en 15s.");
         conexionEnProgreso=false;
+        if(!motivoReintento.startsWith("No encuentro")) motivoReintento = "No pude conectar con la sala "+codigoRival+". ¿El anfitrión tiene la app abierta?";
         programarReconexion();
       } else { conexionEnProgreso=false; }
     }, 15000);
@@ -873,7 +927,7 @@ function reconectarSilencioso(){
     $('elegirRol').classList.add('oculto');
     conexionEnProgreso=true;
     crearPeer(null, ()=>{
-      const c=peer.connect(codigoRival,{reliable:true}); usarConexion(c);
+      const c=peer.connect(idPeer(codigoRival),{reliable:true}); usarConexion(c);
       setTimeout(()=>{ conexionEnProgreso=false; }, 15000);
     });
   }
@@ -931,7 +985,8 @@ function repartir(){
   const mazo=mezclar(crearMazo());
   const mA=mazo.splice(0,14), mB=mazo.splice(0,14);
   pozoReal=mazo; fichasEnPozo=pozoReal.length;
-  turnoInicial = Math.random()<0.5 ? "A" : "B";
+  // Alterna quién empieza cada mano; solo la primera de la partida es al azar
+  turnoInicial = (turnoInicial==="A") ? "B" : (turnoInicial==="B") ? "A" : (Math.random()<0.5 ? "A" : "B");
   numeroTurno = 1;
   idMano++;
   mesa=new Array(MESA_CELDAS).fill(null);
