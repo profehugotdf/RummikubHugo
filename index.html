@@ -138,6 +138,9 @@
     <div id="formNuevo">
       <div class="titulo">Tu nombre</div>
       <input type="text" id="miNombreInput" placeholder="Ej: Hugo">
+      <div class="titulo" style="margin-top:10px;">Si sos anfitrión, elegí el juego</div>
+      <label class="radioLinea"><input type="radio" name="tipoRadio" value="numeros" checked> Rummikub (fichas con números)</label>
+      <label class="radioLinea"><input type="radio" name="tipoRadio" value="palabras"> Rummy Palabras (letras, con Ñ y diccionario)</label>
       <div class="titulo" style="margin-top:10px;">Si sos anfitrión, elegí el modo de la serie</div>
       <label class="radioLinea"><input type="radio" name="modoRadio" value="conteo" checked> Solo contar partidas ganadas</label>
       <label class="radioLinea"><input type="radio" name="modoRadio" value="puntaje"> Puntaje acumulado (pierde el que llega a X)</label>
@@ -210,11 +213,18 @@
     <div id="reloj" class="oculto"></div>
     <div id="estadoTurno"></div>
     <div id="msgValidacion" class="oculto"></div>
+    <div id="bannerPropuesta" class="oculto paso">
+      <div id="textoPropuesta" class="titulo"></div>
+      <div class="botonera">
+        <button style="background:#2e7d32" onclick="responderPropuesta(true)">✅ Aceptar</button>
+        <button style="background:#c0392b" onclick="responderPropuesta(false)">❌ Rechazar</button>
+      </div>
+    </div>
     <div class="paso mesaWrap">
       <div id="mesa"></div>
     </div>
     <div class="paso">
-      <div class="titulo">Atril (<span id="cuenta">0</span>) · Pozo: <span id="pozo">0</span> <span id="abierto"></span></div>
+      <div class="titulo">Atril (<span id="cuenta">0</span>) · Pozo: <span id="pozo">0</span> <span id="abierto"></span> <span id="estadoDic"></span></div>
       <div id="atril"></div>
       <button id="btnNuevaPartida" class="oculto" onclick="nuevaPartida()">🔄 Nueva partida</button>
       <button id="btnOrdenar" onclick="ordenarAtril()">↕ Ordenar atril</button>
@@ -222,6 +232,7 @@
         <button id="btnDeshacer" onclick="deshacer()">Deshacer</button>
         <button id="btnEnviar" onclick="enviarJugada()">Enviar jugada</button>
       </div>
+      <button id="btnProponer" class="oculto" style="background:#ef6c00" onclick="proponerPalabras()">🙋 Pedirle al rival que acepte la palabra</button>
       <button id="btnRobar" onclick="robar()">Robar del pozo y pasar</button>
       <button id="btnSincronizar" onclick="pedirEstado()">🔄 Sincronizar (si quedó trabado)</button>
     </div>
@@ -254,10 +265,15 @@ const $ = (id)=>document.getElementById(id);
 function diag(t){ const d=$('diag'); d.textContent += "\n"+t; d.scrollTop=d.scrollHeight; }
 function setDiag(t){ $('diag').textContent=t; }
 
+/* ---------- Tipo de juego (números / palabras) ---------- */
+let tipoJuego = "numeros";            // "numeros" = Rummikub, "palabras" = Rummy Palabras
+let palabrasAceptadas = new Set();    // palabras que el rival aceptó aunque no estén en el diccionario
+let pasesSeguidos = 0, esperandoCierre = false, misPuntosBloqueo = 0;
+
 /* ---------- Persistencia ---------- */
 const CLAVE = "rummikub_estado_v8";
 function guardar() {
-  try { localStorage.setItem(CLAVE, JSON.stringify({ atril, fichasEnPozo, mesa, turnoInicial, numeroTurno, idMano, esAnfitrion, yaAbri, pozoReal, nombres, modoJuego, limitePuntaje, victorias, puntos, serieTerminada, ganadorSerie, contadorRival, relojTipo, relojArenaSeg, relojAjedrezMin, tiempoRestante, turnoInicioTS, miCodigo, codigoRival, modoConexion, hayJuego:true })); } catch(e){}
+  try { localStorage.setItem(CLAVE, JSON.stringify({ atril, fichasEnPozo, mesa, turnoInicial, numeroTurno, idMano, esAnfitrion, yaAbri, pozoReal, nombres, modoJuego, tipoJuego, palabrasAceptadas:[...palabrasAceptadas], limitePuntaje, victorias, puntos, serieTerminada, ganadorSerie, contadorRival, relojTipo, relojArenaSeg, relojAjedrezMin, tiempoRestante, turnoInicioTS, miCodigo, codigoRival, modoConexion, hayJuego:true })); } catch(e){}
 }
 function cargarGuardado() { try { const s=localStorage.getItem(CLAVE); return s?JSON.parse(s):null; } catch(e){ return null; } }
 function borrarPartida() {
@@ -457,6 +473,8 @@ function esperarICECompleto(pc){
 function codificar(obj){ return btoa(unescape(encodeURIComponent(JSON.stringify(obj)))); }
 function decodificar(txt){ return JSON.parse(decodeURIComponent(escape(atob(txt.trim())))); }
 function leerAjustesFormulario(){
+  tipoJuego = document.querySelector('input[name="tipoRadio"]:checked').value;
+  if(tipoJuego==="palabras") cargarDiccionario();
   modoJuego = document.querySelector('input[name="modoRadio"]:checked').value;
   limitePuntaje = parseInt($('limiteInput').value) || 100;
   relojTipo = document.querySelector('input[name="relojRadio"]:checked').value;
@@ -876,6 +894,8 @@ function soyA(){
   esAnfitrion=true;
   recuperado=false;
   nombres.A = $('miNombreInput').value.trim() || "Anfitrión";
+  tipoJuego = document.querySelector('input[name="tipoRadio"]:checked').value;
+  if(tipoJuego==="palabras") cargarDiccionario();
   modoJuego = document.querySelector('input[name="modoRadio"]:checked').value;
   limitePuntaje = parseInt($('limiteInput').value) || 100;
   relojTipo = document.querySelector('input[name="relojRadio"]:checked').value;
@@ -972,8 +992,13 @@ function turnoActual(){
 }
 function esMiTurno(){ return turnoActual() === miId(); }
 function fichasAtril(){ return atril.filter(x=>x); }
-function calcularPuntosAtril(){ let s=0; for(const f of fichasAtril()) s += f.comodin?30:f.num; return s; }
+function calcularPuntosAtril(){
+  let s=0;
+  for(const f of fichasAtril()) s += (tipoJuego==="palabras") ? puntosLetra(f) : (f.comodin?30:f.num);
+  return s;
+}
 function crearMazo(){
+  if(tipoJuego==="palabras") return crearMazoPalabras();
   const m=[]; let id=0;
   for(let c=0;c<2;c++) for(const col of COLORES) for(let n=1;n<=13;n++) m.push({id:id++,num:n,color:col});
   m.push({id:id++,comodin:true}); m.push({id:id++,comodin:true}); return m;
@@ -989,11 +1014,13 @@ function repartir(){
   turnoInicial = (turnoInicial==="A") ? "B" : (turnoInicial==="B") ? "A" : (Math.random()<0.5 ? "A" : "B");
   numeroTurno = 1;
   idMano++;
+  pasesSeguidos = 0; esperandoCierre = false;
+  if(tipoJuego==="palabras") cargarDiccionario();
   mesa=new Array(MESA_CELDAS).fill(null);
   contadorRival = 14;
   turnoInicioTS = Date.now();
   if(relojTipo==="ajedrez") tiempoRestante = { A: relojAjedrezMin*60, B: relojAjedrezMin*60 };
-  enviar({tipo:"reparto",mano:mB,pozo:fichasEnPozo,turnoInicial,numeroTurno,idMano,modoJuego,limitePuntaje,relojTipo,relojArenaSeg,relojAjedrezMin,tiempoRestante,ts:turnoInicioTS});
+  enviar({tipo:"reparto",mano:mB,pozo:fichasEnPozo,turnoInicial,numeroTurno,idMano,modoJuego,tipoJuego,limitePuntaje,relojTipo,relojArenaSeg,relojAjedrezMin,tiempoRestante,ts:turnoInicioTS});
   atril=new Array(ATRIL_CELDAS).fill(null); mA.forEach(f=>ponerEnAtril(f));
   yaAbri=false; partidaTerminada=false; reproduciendo=false;
   $('btnNuevaPartida').classList.add('oculto');
@@ -1009,7 +1036,7 @@ function nuevaPartida(){
 }
 
 function manejarMensaje(msg){
-  const tiposConEpoca = ["jugada","fichaRobada","resultadoMano"];
+  const tiposConEpoca = ["jugada","fichaRobada","resultadoMano","propuestaPalabra","respuestaPalabra","cierreBloqueo"];
   if(tiposConEpoca.includes(msg.tipo) && msg.idMano!=null && msg.idMano!==idMano){
     diag("⚠️ Descartado mensaje de otra mano (tipo:"+msg.tipo+", esperaba mano "+idMano+", llegó "+msg.idMano+").");
     return;
@@ -1020,6 +1047,8 @@ function manejarMensaje(msg){
     mesa=new Array(MESA_CELDAS).fill(null);
     fichasEnPozo=msg.pozo; turnoInicial=msg.turnoInicial; numeroTurno=msg.numeroTurno; idMano=msg.idMano||idMano;
     modoJuego=msg.modoJuego||"conteo"; limitePuntaje=msg.limitePuntaje||100;
+    tipoJuego=msg.tipoJuego||"numeros"; pasesSeguidos=0; esperandoCierre=false;
+    if(tipoJuego==="palabras") cargarDiccionario();
     relojTipo=msg.relojTipo||"ninguno"; relojArenaSeg=msg.relojArenaSeg||60; relojAjedrezMin=msg.relojAjedrezMin||5;
     tiempoRestante=msg.tiempoRestante||{A:0,B:0}; turnoInicioTS=msg.ts||Date.now();
     contadorRival=14; yaAbri=false; partidaTerminada=false; reproduciendo=false;
@@ -1072,6 +1101,11 @@ function manejarMensaje(msg){
   else if(msg.tipo==="resultadoMano"){
     puntos[msg.perdedorId] = (puntos[msg.perdedorId]||0) + msg.puntos;
     comprobarFinSerie(); actualizarMarcador(); guardar();
+  }
+  else if(msg.tipo==="propuestaPalabra"){ recibirPropuesta(msg); }
+  else if(msg.tipo==="respuestaPalabra"){ recibirRespuestaPropuesta(msg); }
+  else if(msg.tipo==="cierreBloqueo"){
+    if(esperandoCierre){ esperandoCierre=false; resolverBloqueo(misPuntosBloqueo, msg.puntos); }
   }
   else if(msg.tipo==="chat"){
     agregarMensajeChat("rival", msg.texto);
@@ -1126,6 +1160,204 @@ function iniciarTurnoSiCorresponde(){
   if(esMiTurno()){ atrilInicioTurno=JSON.parse(JSON.stringify(atril)); mesaInicioTurno=JSON.parse(JSON.stringify(mesa)); movimientos=[]; }
 }
 
+/* ══════════════════════════════════════════════════════════════
+   RUMMY PALABRAS
+   Reglas del juego físico (Novelty): 14 letras por jugador, 4 comodines,
+   palabras de 3+ letras en filas de la mesa, apertura con palabra de 5+
+   letras (sin comodín), palabras en singular o plural, sin repetir palabras,
+   puntos al final: vocal 2, consonante 1, comodín 10.
+   Se agregó la Ñ (una roja y una azul).
+   ══════════════════════════════════════════════════════════════ */
+const ALFABETO_ES = "abcdefghijklmnñopqrstuvwxyz".split("");
+const ORDEN_LETRAS = "ABCDEFGHIJKLMNÑOPQRSTUVWXYZ";
+const LETRAS_ROJAS  = {A:5,B:1,C:2,D:2,E:6,F:1,G:2,H:1,I:3,J:1,L:2,M:2,N:2,"Ñ":1,O:5,P:1,R:4,S:5,T:2,U:2,V:1,Y:1};
+const LETRAS_AZULES = {A:5,B:2,C:2,D:2,E:5,F:1,G:2,H:1,I:2,J:1,L:2,M:1,N:2,"Ñ":1,O:6,P:1,R:5,S:4,T:2,U:3,V:1,Z:1};
+function crearMazoPalabras(){
+  const m=[]; let id=0;
+  for(const [dist,color] of [[LETRAS_ROJAS,"rojo"],[LETRAS_AZULES,"azul"]])
+    for(const L of Object.keys(dist)) for(let i=0;i<dist[L];i++) m.push({id:id++,letra:L,color});
+  for(let i=0;i<4;i++) m.push({id:id++,comodin:true});
+  return m;
+}
+function puntosLetra(f){ if(f.comodin) return 10; return "AEIOU".includes(f.letra) ? 2 : 1; }
+
+/* ---------- Diccionario (palabras.txt, ordenado, una por línea, sin tildes) ---------- */
+let dicTexto="", dicOff=null, dicN=0, dicEstado="no"; // no | cargando | listo | error
+async function cargarDiccionario(){
+  if(dicEstado==="cargando" || dicEstado==="listo") return;
+  dicEstado="cargando"; actualizarEstadoDic();
+  try{
+    const r = await fetch("palabras.txt");
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    const t = await r.text();
+    if(t.length < 100000) throw new Error("archivo incompleto");
+    let n=0, p=-1;
+    while((p=t.indexOf("\n",p+1))!==-1) n++;
+    const off=new Int32Array(n+1); let i=0; p=-1;
+    while((p=t.indexOf("\n",p+1))!==-1){ i++; off[i]=p+1; }
+    dicTexto=t; dicOff=off; dicN=n; dicEstado="listo";
+    diag("📖 Diccionario cargado ("+n+" palabras).");
+  }catch(e){
+    dicEstado="error"; diag("⚠️ No se pudo cargar palabras.txt: "+(e&&e.message?e.message:e));
+  }
+  actualizarEstadoDic(); avisoEnVivo();
+}
+function actualizarEstadoDic(){
+  const e=$('estadoDic'); if(!e) return;
+  if(tipoJuego!=="palabras"){ e.textContent=""; return; }
+  e.textContent = dicEstado==="listo" ? "· 📖 diccionario listo"
+    : dicEstado==="cargando" ? "· 📖 cargando diccionario…"
+    : dicEstado==="error" ? "· ⚠️ sin diccionario (no se validan palabras)" : "";
+}
+function palDic(i){ return dicTexto.substring(dicOff[i], dicOff[i+1]-1); }
+function limInf(p){ let lo=0, hi=dicN; while(lo<hi){ const m=(lo+hi)>>1; if(palDic(m)<p) lo=m+1; else hi=m; } return lo; }
+function existePal(p){ const i=limInf(p); return i<dicN && palDic(i)===p; }
+function hayPrefijo(p){ const i=limInf(p); return i<dicN && palDic(i).startsWith(p); }
+// letras: array de letras minúsculas; null = comodín (puede ser cualquier letra)
+function palabraValida(letras){
+  const n=letras.length;
+  if(!letras.includes(null)) return existePal(letras.join(""));
+  function dfs(i,pref){
+    if(i===n) return existePal(pref);
+    if(letras[i]!==null){ const p=pref+letras[i]; return hayPrefijo(p) && dfs(i+1,p); }
+    for(const L of ALFABETO_ES){ const p=pref+L; if(hayPrefijo(p) && dfs(i+1,p)) return true; }
+    return false;
+  }
+  return dfs(0,"");
+}
+
+/* ---------- Validación de palabras en la mesa ---------- */
+function textoBloque(b){ return b.map(x=>x.ficha.comodin?"★":x.ficha.letra).join(""); }
+function evaluarBloquePalabra(b){
+  const texto=textoBloque(b);
+  if(b.length<3) return {ok:false, tipo:"corta", texto};
+  if(dicEstado!=="listo") return {ok:true, sinDic:true};
+  const letras=b.map(x=>x.ficha.comodin?null:x.ficha.letra.toLowerCase());
+  const fija=!letras.includes(null);
+  if(fija && palabrasAceptadas.has(letras.join(""))) return {ok:true};
+  if(palabraValida(letras)) return {ok:true};
+  return {ok:false, tipo:"noExiste", texto, palabra: fija ? letras.join("") : null};
+}
+function resumenInvalidos(evals){
+  const cortas=evals.filter(e=>!e.ev.ok && e.ev.tipo==="corta");
+  const noex=evals.filter(e=>!e.ev.ok && e.ev.tipo==="noExiste");
+  const celdas=[]; evals.filter(e=>!e.ev.ok).forEach(e=>e.b.forEach(x=>celdas.push(x.idx)));
+  let motivo="";
+  if(cortas.length) motivo += "Palabras de menos de 3 letras: "+cortas.map(e=>e.ev.texto).join(", ")+". ";
+  if(noex.length)   motivo += "No existen en el diccionario: "+noex.map(e=>e.ev.texto).join(", ")+".";
+  const r={ok:false, motivo:motivo.trim(), celdas};
+  if(!cortas.length && noex.length && noex.every(e=>e.ev.palabra)) r.noExisten=noex.map(e=>e.ev.palabra);
+  return r;
+}
+function validarJugadaPalabras(){
+  const bloques=obtenerBloques(mesa);
+  const idsNuevos=new Set();
+  for(const m of movimientos){ if(m.desdeAtril && m.ficha) idsNuevos.add(m.ficha.id); }
+  if(idsNuevos.size===0) return {ok:false,motivo:"Tenés que bajar al menos una letra de tu atril (o robar del pozo)."};
+  const celdasDe=b=>b.map(x=>x.idx);
+  const evals=bloques.map(b=>({b, ev:evaluarBloquePalabra(b)}));
+  if(!yaAbri){
+    if(movimientos.some(m=>m.origenMesa!=null && !idsNuevos.has(m.ficha.id)))
+      return {ok:false,motivo:"Para abrir solo podés usar letras de tu atril, sin mover las de la mesa."};
+    const tocados=evals.filter(e=>e.b.some(x=>idsNuevos.has(x.ficha.id)));
+    let maxLen=0;
+    for(const {b} of tocados){
+      if(b.some(x=>!idsNuevos.has(x.ficha.id)))
+        return {ok:false,motivo:"Tus letras quedaron pegadas a otras de la mesa. Separalas (dejá una celda vacía).",celdas:celdasDe(b)};
+      if(b.some(x=>x.ficha.comodin))
+        return {ok:false,motivo:"El comodín no vale en la primera jugada.",celdas:celdasDe(b)};
+      maxLen=Math.max(maxLen,b.length);
+    }
+    const malos=tocados.filter(e=>!e.ev.ok);
+    if(malos.length) return resumenInvalidos(malos);
+    if(maxLen<5) return {ok:false,motivo:"Para abrir necesitás una palabra de 5 letras o más (la más larga que bajaste tiene "+maxLen+")."};
+  } else {
+    const malos=evals.filter(e=>!e.ev.ok);
+    if(malos.length) return resumenInvalidos(malos);
+  }
+  const vistos=new Set();
+  for(const {b} of evals){
+    if(b.some(x=>x.ficha.comodin)) continue;
+    const w=b.map(x=>x.ficha.letra).join("");
+    if(vistos.has(w)) return {ok:false,motivo:"La palabra "+w+" está repetida en la mesa (no se puede repetir).",celdas:celdasDe(b)};
+    vistos.add(w);
+  }
+  return {ok:true};
+}
+// Aviso inmediato mientras armás palabras (solo en tu turno)
+function avisoEnVivo(){
+  if(tipoJuego!=="palabras" || partidaTerminada || reproduciendo || !esMiTurno() || dicEstado!=="listo") return;
+  const evals=obtenerBloques(mesa).filter(b=>b.length>=3).map(b=>({b, ev:evaluarBloquePalabra(b)}));
+  const malos=evals.filter(e=>!e.ev.ok);
+  if(!malos.length) return;
+  mostrarValidacion(false,"⚠️ No existe en el diccionario: "+malos.map(e=>e.ev.texto).join(", "));
+  resaltarInvalidas(malos.flatMap(e=>e.b.map(x=>x.idx)));
+}
+
+/* ---------- Palabra que no está en el diccionario: pedir OK al rival ---------- */
+let palabrasPropuestas=[], propuestaRecibida=[];
+function ofrecerPropuesta(v){
+  const b=$('btnProponer');
+  if(v && v.noExisten && v.noExisten.length && canalAbierto()){ palabrasPropuestas=v.noExisten; b.classList.remove('oculto'); }
+  else b.classList.add('oculto');
+}
+function proponerPalabras(){
+  if(!palabrasPropuestas.length || !canalAbierto()) return;
+  enviar({tipo:"propuestaPalabra", palabras:palabrasPropuestas, idMano});
+  mostrarValidacion(true,"Esperando que "+nombres[rivalId()]+" decida sobre: "+palabrasPropuestas.map(w=>w.toUpperCase()).join(", ")+"…");
+  $('btnProponer').classList.add('oculto');
+}
+function recibirPropuesta(msg){
+  propuestaRecibida = msg.palabras || [];
+  $('textoPropuesta').textContent = nombres[rivalId()]+" quiere usar "+propuestaRecibida.map(w=>w.toUpperCase()).join(", ")+" (no está en el diccionario). ¿La aceptás?";
+  $('bannerPropuesta').classList.remove('oculto');
+  sonidoTurno(); vibrar(150);
+}
+function responderPropuesta(ok){
+  enviar({tipo:"respuestaPalabra", ok, palabras:propuestaRecibida, idMano});
+  if(ok){ propuestaRecibida.forEach(w=>palabrasAceptadas.add(w)); guardar(); }
+  propuestaRecibida=[]; $('bannerPropuesta').classList.add('oculto');
+}
+function recibirRespuestaPropuesta(msg){
+  const rival=nombres[rivalId()];
+  if(msg.ok){
+    (msg.palabras||[]).forEach(w=>palabrasAceptadas.add(w)); guardar();
+    mostrarValidacion(true,"✅ "+rival+" aceptó la palabra.");
+    if(esMiTurno() && !partidaTerminada) enviarJugada();
+  } else {
+    mostrarValidacion(false,"❌ "+rival+" no aceptó "+(msg.palabras||[]).map(w=>w.toUpperCase()).join(", ")+". Cambiá la jugada.");
+  }
+}
+
+/* ---------- Pozo vacío: pasar turno; si pasan los dos seguidos, gana quien tenga menos puntos ---------- */
+function pasarSinPozo(){
+  atril=JSON.parse(JSON.stringify(atrilInicioTurno)); mesa=JSON.parse(JSON.stringify(mesaInicioTurno)); movimientos=[];
+  limpiarSeleccion(); limpiarValidacion();
+  pasesSeguidos++;
+  const bloqueo = pasesSeguidos>=2;
+  if(relojTipo==="ajedrez"){
+    const elapsed=Math.floor((Date.now()-(turnoInicioTS||Date.now()))/1000);
+    tiempoRestante[miId()]=Math.max(0,(tiempoRestante[miId()]||0)-elapsed);
+  }
+  numeroTurno++; turnoInicioTS=Date.now();
+  misPuntosBloqueo = calcularPuntosAtril();
+  enviar({tipo:"jugada",mesa,pozo:fichasEnPozo,movimientos:[],pase:true,pases:pasesSeguidos,bloqueo,puntosBloqueo:misPuntosBloqueo,numeroTurno,idMano,conteo:fichasAtril().length,ts:turnoInicioTS,tiempoRestante});
+  if(bloqueo){ esperandoCierre=true; const e=$('estadoTurno'); e.textContent="⏳ Contando puntos..."; e.className="turnoRival"; }
+  render(); actualizarUI(); guardar();
+}
+function resolverBloqueo(pYo, pRival){
+  if(partidaTerminada) return;
+  if(pYo===pRival){ actualizarMarcador(); guardar(); render(); finPartida(false,true); return; }
+  const gane = pYo<pRival;
+  victorias[gane?miId():rivalId()]++;
+  if(!gane && modoJuego==="puntaje"){
+    puntos[miId()]=(puntos[miId()]||0)+pYo;
+    enviar({tipo:"resultadoMano", perdedorId:miId(), puntos:pYo, idMano});
+    comprobarFinSerie();
+  }
+  actualizarMarcador(); guardar(); render(); actualizarUI(); finPartida(gane);
+}
+
 /* ---------- Marcador ---------- */
 function comprobarFinSerie(){
   if(modoJuego!=="puntaje") return;
@@ -1166,6 +1398,7 @@ setInterval(actualizarReloj, 1000);
 function ordenarAtril(silencioso){
   const fs=fichasAtril();
   fs.sort((a,b)=>{ if(a.comodin)return 1; if(b.comodin)return -1;
+    if(tipoJuego==="palabras"){ const d=ORDEN_LETRAS.indexOf(a.letra)-ORDEN_LETRAS.indexOf(b.letra); return d || (COLORES.indexOf(a.color)-COLORES.indexOf(b.color)); }
     if(a.color!==b.color) return COLORES.indexOf(a.color)-COLORES.indexOf(b.color); return a.num-b.num; });
   atril=new Array(ATRIL_CELDAS).fill(null);
   fs.forEach((f,i)=>{ atril[i]=f; });
@@ -1200,6 +1433,7 @@ function esEscalera(fs){
 function bloqueValido(fs){ return esGrupo(fs)||esEscalera(fs); }
 
 function validarJugada(){
+  if(tipoJuego==="palabras") return validarJugadaPalabras();
   const bloques = obtenerBloques(mesa);
   const idsNuevos = new Set();
   for(const m of movimientos){ if(m.desdeAtril && m.ficha) idsNuevos.add(m.ficha.id); }
@@ -1234,8 +1468,9 @@ function enviarJugada(){
   if(!esMiTurno()||partidaTerminada) return;
   if(movimientos.length===0){ mostrarValidacion(false,"Sin jugada. Usá 'Robar del pozo y pasar'."); return; }
   const v=validarJugada();
-  if(!v.ok){ mostrarValidacion(false,v.motivo); resaltarInvalidas(v.celdas||[]); return; }
+  if(!v.ok){ mostrarValidacion(false,v.motivo); resaltarInvalidas(v.celdas||[]); ofrecerPropuesta(v); return; }
   if(!yaAbri) yaAbri=true;
+  pasesSeguidos=0;
   limpiarValidacion();
   const gano = fichasAtril().length===0;
   if(relojTipo==="ajedrez"){
@@ -1243,14 +1478,14 @@ function enviarJugada(){
     tiempoRestante[miId()]=Math.max(0,(tiempoRestante[miId()]||0)-elapsed);
   }
   numeroTurno++; turnoInicioTS=Date.now();
-  enviar({tipo:"jugada",mesa,pozo:fichasEnPozo,movimientos,gano,numeroTurno,idMano,conteo:fichasAtril().length,ts:turnoInicioTS,tiempoRestante});
+  enviar({tipo:"jugada",mesa,pozo:fichasEnPozo,movimientos,gano,pases:0,numeroTurno,idMano,conteo:fichasAtril().length,ts:turnoInicioTS,tiempoRestante});
   if(gano){ victorias[miId()]++; actualizarMarcador(); }
   actualizarUI(); guardar();
   if(gano) finPartida(true);
 }
 function robar(){
   if(!esMiTurno()||partidaTerminada) return;
-  if(fichasEnPozo<=0){ alert("El pozo está vacío"); return; }
+  if(fichasEnPozo<=0){ pasarSinPozo(); return; }
   atril=JSON.parse(JSON.stringify(atrilInicioTurno)); mesa=JSON.parse(JSON.stringify(mesaInicioTurno)); movimientos=[];
   limpiarSeleccion(); limpiarValidacion();
   if(esAnfitrion){
@@ -1261,7 +1496,7 @@ function robar(){
       tiempoRestante[miId()]=Math.max(0,(tiempoRestante[miId()]||0)-elapsed);
     }
     numeroTurno++; turnoInicioTS=Date.now();
-    enviar({tipo:"jugada",mesa,pozo:fichasEnPozo,movimientos:[],robo:true,numeroTurno,idMano,conteo:fichasAtril().length,ts:turnoInicioTS,tiempoRestante});
+    enviar({tipo:"jugada",mesa,pozo:fichasEnPozo,movimientos:[],robo:true,pases:0,numeroTurno,idMano,conteo:fichasAtril().length,ts:turnoInicioTS,tiempoRestante});
     iniciarTurnoSiCorresponde(); render(); actualizarUI(); guardar();
   } else {
     if(esperandoFicha){ diag("Ya hay un pedido de ficha en curso, esperá la respuesta."); return; }
@@ -1276,7 +1511,7 @@ function robar(){
   }
 }
 function mostrarValidacion(ok,t){ const m=$('msgValidacion'); m.textContent=t; m.className=ok?"bueno":"malo"; m.classList.remove('oculto'); }
-function limpiarValidacion(){ $('msgValidacion').classList.add('oculto'); document.querySelectorAll('.celda.invalida').forEach(c=>c.classList.remove('invalida')); }
+function limpiarValidacion(){ const bp=$('btnProponer'); if(bp) bp.classList.add('oculto'); $('msgValidacion').classList.add('oculto'); document.querySelectorAll('.celda.invalida').forEach(c=>c.classList.remove('invalida')); }
 function resaltarInvalidas(cs){ document.querySelectorAll('.celda.invalida').forEach(c=>c.classList.remove('invalida'));
   cs.forEach(i=>{ const c=document.querySelector('#mesa .celda[data-celda="'+i+'"]'); if(c)c.classList.add('invalida'); }); }
 
@@ -1304,6 +1539,13 @@ async function reproducirJugada(msg){
     turnoInicioTS=msg.ts||Date.now(); if(msg.tiempoRestante) tiempoRestante=msg.tiempoRestante;
     if(msg.conteo!=null) contadorRival=msg.conteo;
     reproduciendo=false;
+    pasesSeguidos = msg.pases||0;
+    if(msg.bloqueo){
+      // El rival pasó con el pozo vacío y ya pasamos los dos: se cuentan los puntos.
+      const pYo=calcularPuntosAtril();
+      enviar({tipo:"cierreBloqueo", puntos:pYo, idMano});
+      render(); resolverBloqueo(pYo, msg.puntosBloqueo); return;
+    }
     if(msg.gano){
       victorias[rivalId()]++;
       if(modoJuego==="puntaje"){
@@ -1319,10 +1561,11 @@ async function reproducirJugada(msg){
 }
 function esperar(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
-function finPartida(gane){
+function finPartida(gane, empate){
   partidaTerminada=true;
   const e=$('estadoTurno');
-  if(serieTerminada){ e.textContent="🏁 Fin de la serie: gana "+nombres[ganadorSerie]+"!"; e.className="miTurno"; }
+  if(empate){ e.textContent="🤝 Empate: mismos puntos en el atril"; e.className="turnoRival"; }
+  else if(serieTerminada){ e.textContent="🏁 Fin de la serie: gana "+nombres[ganadorSerie]+"!"; e.className="miTurno"; }
   else { e.textContent = gane ? "🏆 ¡Ganó "+nombres[miId()]+"!" : "😔 Ganó "+nombres[rivalId()]; e.className = gane?"miTurno":"turnoRival"; }
   $('btnNuevaPartida').textContent = serieTerminada ? "🏆 Nueva serie" : "🔄 Nueva partida";
   ['btnDeshacer','btnEnviar','btnRobar'].forEach(id=>$(id).disabled=true);
@@ -1345,6 +1588,8 @@ setInterval(()=>{
 let ultimoTurnoAvisado = null;
 function actualizarUI(){
   const e=$('estadoTurno');
+  const h=document.querySelector('h2'); if(h) h.textContent = tipoJuego==="palabras" ? "Rummy Palabras" : "Rummikub";
+  actualizarEstadoDic();
   if(partidaTerminada) return;
   const idEnTurno = turnoActual();
   const nombreEnTurno = idEnTurno ? (nombres[idEnTurno]||"...") : "...";
@@ -1354,7 +1599,8 @@ function actualizarUI(){
     if(ultimoTurnoAvisado !== numeroTurno){ ultimoTurnoAvisado = numeroTurno; sonidoTurno(); vibrar(150); }
   }
   else { e.textContent="⏳ Turno de "+nombreEnTurno; e.className="turnoRival"; }
-  $('abierto').textContent = yaAbri?"· ✅ abierto":"· 🔒 falta abrir (30)";
+  $('abierto').textContent = yaAbri ? "· ✅ abierto" : ("· 🔒 falta abrir ("+(tipoJuego==="palabras" ? "palabra de 5+ letras" : "30")+")");
+  $('btnRobar').textContent = fichasEnPozo<=0 ? "Pasar turno (el pozo está vacío)" : "Robar del pozo y pasar";
   const bloq=!esMiTurno()||reproduciendo;
   $('btnDeshacer').disabled=bloq; $('btnEnviar').disabled=bloq; $('btnRobar').disabled=bloq;
   $('mesa').classList.toggle('bloqueado',bloq);
@@ -1364,7 +1610,7 @@ function actualizarUI(){
 function crearFichaDiv(f){
   const d=document.createElement("div"); d.className="ficha";
   if(f.comodin){ d.classList.add("comodin"); d.textContent="★"; }
-  else { d.classList.add("c-"+f.color); d.textContent=f.num; }
+  else { d.classList.add("c-"+f.color); d.textContent = (f.letra!=null) ? f.letra : f.num; }
   d.dataset.fid=f.id; hacerArrastrable(d,f); return d;
 }
 function render(){ renderAtril(); renderMesa(); verificarDuplicados(); }
@@ -1372,7 +1618,7 @@ function verificarDuplicados(){
   const vistos = new Map();
   const revisar = (f, origen)=>{
     if(!f) return;
-    if(vistos.has(f.id)){ diag("⚠️ Ficha repetida detectada: id "+f.id+" ("+(f.comodin?"comodín":f.color+" "+f.num)+") en "+vistos.get(f.id)+" y "+origen+"."); }
+    if(vistos.has(f.id)){ diag("⚠️ Ficha repetida detectada: id "+f.id+" ("+(f.comodin?"comodín":f.color+" "+(f.letra!=null?f.letra:f.num))+") en "+vistos.get(f.id)+" y "+origen+"."); }
     else vistos.set(f.id, origen);
   };
   mesa.forEach(f=>revisar(f,"mesa"));
@@ -1477,7 +1723,7 @@ function manejarToqueCelda(zona, destino, celdaVacia){
       mostrarValidacion(false,"Solo podés devolver al atril lo que bajaste en este turno."); limpiarSeleccion(); return;
     }
   }
-  limpiarSeleccion(); limpiarValidacion(); render(); guardar();
+  limpiarSeleccion(); limpiarValidacion(); render(); guardar(); avisoEnVivo();
 }
 function soltar(zona,destino){
   const f=arrastre.ficha, orig=arrastre.celdaOrigen, desde=arrastre.origen;
@@ -1493,7 +1739,7 @@ function soltar(zona,destino){
       mostrarValidacion(false,"Solo podés devolver al atril lo que bajaste en este turno."); return;
     }
   }
-  limpiarValidacion(); render(); guardar();
+  limpiarValidacion(); render(); guardar(); avisoEnVivo();
 }
 
 /* ---------- Visibility / lifecycle ---------- */
@@ -1517,6 +1763,8 @@ window.addEventListener("load",()=>{
     esAnfitrion=g.esAnfitrion; yaAbri=!!g.yaAbri; pozoReal=g.pozoReal||[]; recuperado=true;
     nombres=g.nombres||{A:"Jugador A",B:"Jugador B"};
     modoJuego=g.modoJuego||"conteo"; limitePuntaje=g.limitePuntaje||100;
+    tipoJuego=g.tipoJuego||"numeros"; palabrasAceptadas=new Set(g.palabrasAceptadas||[]);
+    if(tipoJuego==="palabras") cargarDiccionario();
     victorias=g.victorias||{A:0,B:0}; puntos=g.puntos||{A:0,B:0};
     serieTerminada=!!g.serieTerminada; ganadorSerie=g.ganadorSerie||null;
     contadorRival=g.contadorRival!=null?g.contadorRival:14;
